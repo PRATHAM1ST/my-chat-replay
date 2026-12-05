@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { ChevronLeft, ChevronRight, Download, X } from "lucide-react";
 import type { WaClient } from "@/lib/whatsapp/client";
-import type { Msg } from "@/lib/whatsapp/types";
+import type { MessageStore, Msg } from "@/lib/whatsapp/types";
 import { formatDay, formatTime } from "@/lib/whatsapp/format";
 import { Avatar } from "./ui";
 
 interface Props {
-  items: Msg[];
+  messages: MessageStore | null;
+  indices: Int32Array;
   index: number | null;
   client: WaClient | null;
   senders: string[];
@@ -38,17 +39,27 @@ function GlassButton({
   );
 }
 
-/** Full-screen media carousel: arrows, keyboard and a filmstrip of neighbours. */
-export function Lightbox({ items, index, client, senders, meIndex, onIndex, onClose }: Props) {
+/** Full-screen media carousel over packed message indices. */
+export function Lightbox({
+  messages,
+  indices,
+  index,
+  client,
+  senders,
+  meIndex,
+  onIndex,
+  onClose,
+}: Props) {
   const [url, setUrl] = useState<string | null>(null);
-  const msg = index === null ? undefined : items[index];
+  const count = indices.length;
+  const msg = messages && index !== null ? messages.get(indices[index] ?? -1) : undefined;
 
   const go = useCallback(
     (delta: number) => {
-      if (index === null || !items.length) return;
-      onIndex((index + delta + items.length) % items.length);
+      if (index === null || !count) return;
+      onIndex((index + delta + count) % count);
     },
-    [index, items.length, onIndex],
+    [index, count, onIndex],
   );
 
   useEffect(() => {
@@ -62,9 +73,6 @@ export function Lightbox({ items, index, client, senders, meIndex, onIndex, onCl
     return () => window.removeEventListener("keydown", onKey);
   }, [index, go, onClose]);
 
-  // Hold the picture that is on screen. Arrowing along the filmstrip pulls in
-  // neighbours, and without a claim the memory trim is free to revoke the very
-  // blob the viewer is looking at — which reads as the photo vanishing.
   useEffect(() => {
     const file = msg?.file;
     if (!file || !client) return;
@@ -81,22 +89,23 @@ export function Lightbox({ items, index, client, senders, meIndex, onIndex, onCl
       .media(file)
       .then((r) => alive && setUrl(r.url))
       .catch(() => undefined);
-    // Warm the neighbours so arrowing through the carousel is instant.
     if (index !== null) {
       const around: (string | undefined)[] = [];
-      for (let d = 1; d <= 6; d++) {
-        around.push(items[(index + d) % items.length]?.file);
-        around.push(items[(index - d + items.length) % items.length]?.file);
+      for (let d = 1; d <= 4; d++) {
+        around.push(messages?.get(indices[(index + d) % count] ?? -1)?.file);
+        around.push(messages?.get(indices[(index - d + count) % count] ?? -1)?.file);
       }
       client.prefetch(around);
     }
     return () => {
       alive = false;
     };
-  }, [msg?.file, client, index, items]);
+  }, [msg?.file, client, index, messages, indices, count]);
 
   if (index === null || !msg) return null;
   const name = msg.s < 0 ? "" : msg.s === meIndex ? "You" : (senders[msg.s] ?? "");
+  const stripStart = Math.max(0, Math.min(index - 12, count - 25));
+  const stripLength = Math.min(25, count);
 
   return (
     <div
@@ -116,7 +125,7 @@ export function Lightbox({ items, index, client, senders, meIndex, onIndex, onCl
           </p>
         </div>
         <span className="ml-auto shrink-0 text-[12.5px] tabular-nums text-white/60">
-          {index + 1} / {items.length}
+          {index + 1} / {count}
         </span>
         {url && (
           <a
@@ -134,7 +143,7 @@ export function Lightbox({ items, index, client, senders, meIndex, onIndex, onCl
         className="relative flex min-h-0 flex-1 items-center justify-center p-3"
         onClick={onClose}
       >
-        {items.length > 1 && (
+        {count > 1 && (
           <GlassButton
             label="Previous media"
             onClick={(e) => {
@@ -168,7 +177,7 @@ export function Lightbox({ items, index, client, senders, meIndex, onIndex, onCl
           />
         )}
 
-        {items.length > 1 && (
+        {count > 1 && (
           <GlassButton
             label="Next media"
             onClick={(e) => {
@@ -182,19 +191,20 @@ export function Lightbox({ items, index, client, senders, meIndex, onIndex, onCl
         )}
       </div>
 
-      {items.length > 1 && (
+      {count > 1 && (
         <div className="flex shrink-0 items-center justify-center gap-1.5 overflow-x-auto px-3 py-3">
-          {items.slice(Math.max(0, index - 12), index + 13).map((m, k) => {
-            const at = Math.max(0, index - 12) + k;
-            return (
+          {Array.from({ length: stripLength }, (_, offset) => {
+            const at = stripStart + offset;
+            const item = messages?.get(indices[at] ?? -1);
+            return item ? (
               <Strip
-                key={m.i}
-                msg={m}
+                key={item.i}
+                msg={item}
                 client={client}
                 active={at === index}
                 onClick={() => onIndex(at)}
               />
-            );
+            ) : null;
           })}
         </div>
       )}
@@ -218,7 +228,6 @@ function Strip({
     const file = msg.file;
     if (!file || !client) return;
     let alive = true;
-    // Same claim the bubbles make: a thumbnail on screen is never reclaimable.
     client.retain(file);
     client
       .media(file)

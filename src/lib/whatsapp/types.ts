@@ -18,28 +18,107 @@ export interface Msg {
   kind: MsgKind;
 }
 
-export interface ParsedChat {
-  messages: Msg[];
+export const KINDS: MsgKind[] = [
+  "text",
+  "image",
+  "video",
+  "audio",
+  "sticker",
+  "document",
+  "call",
+  "system",
+];
+
+export const KIND_ID: Record<MsgKind, number> = {
+  text: 0,
+  image: 1,
+  video: 2,
+  audio: 3,
+  sticker: 4,
+  document: 5,
+  call: 6,
+  system: 7,
+};
+
+export const FLAG_EDITED = 1;
+
+/**
+ * Columnar transcript storage. Text lives once in a single arena; every other
+ * field is a typed numeric column. Unlike an array of message objects this has
+ * no per-message object header and can be cloned or persisted without a graph
+ * walk through hundreds of thousands of objects.
+ */
+export interface PackedMessages {
+  timestamps: Float64Array;
+  /** Local YYYYMMDD keys, precomputed so virtual sizing never creates Dates. */
+  dayKeys: Int32Array;
+  senders: Int16Array;
+  kinds: Uint8Array;
+  flags: Uint8Array;
+  fileIds: Int32Array;
+  labelIds: Int32Array;
+  /** UTF-16 start offsets into `text`, with one final end offset */
+  offsets: Uint32Array;
+  /** Initial virtual row heights, calculated off the main thread. */
+  estimatedHeights: Float32Array;
+  text: string;
+  fileTable: string[];
+  labelTable: string[];
+}
+
+/** Lazy, bounded object view over the packed columns. */
+export interface MessageStore {
+  /** Lazy numeric access retained for small utilities and tests. */
+  readonly [index: number]: Msg | undefined;
+  readonly length: number;
+  readonly pack: PackedMessages;
+  get(index: number): Msg | undefined;
+  /** Reused synchronous view for size estimation; never retained by callers. */
+  peek(index: number): Msg | undefined;
+  senderAt(index: number): number;
+  kindAt(index: number): MsgKind;
+  textAt(index: number): string;
+  timestampAt(index: number): number;
+  dayKeyAt(index: number): number;
+  estimatedHeightAt(index: number): number;
+  map<T>(callback: (message: Msg, index: number) => T): T[];
+  [Symbol.iterator](): Iterator<Msg>;
+}
+
+export interface SearchData {
+  /** Four 32-bit Bloom-filter words per message. */
+  bloom: Uint32Array;
+  links: Uint8Array;
+}
+
+export interface ChatMetadata {
   senders: string[];
   counts: number[];
   chatName: string;
   mediaCount: number;
+  missingCount: number;
+  meIndex: number;
+  hour12: boolean;
+  mediaIndices: Int32Array;
+  documentIndices: Int32Array;
+  audioIndices: Int32Array;
+}
+
+export interface PackedChat extends ChatMetadata {
+  version: 1;
+  messages: PackedMessages;
+  search: SearchData;
+}
+
+export interface ParsedChat extends ChatMetadata {
+  messages: MessageStore;
+  search: SearchData;
+  /** Content fingerprint used by the persistent local index. */
+  sourceKey?: string;
   /**
    * Attachments the transcript names by file but the archive does not carry.
-   *
-   * WhatsApp's "include media" export stops adding files once it hits its size
-   * ceiling and writes the transcript anyway, so a perfectly valid .zip can
-   * reference hundreds of photos it does not contain. Counting them is what
-   * lets the app say so instead of leaving a wall of grey chips.
+   * WhatsApp's "include media" export stops adding files at its size ceiling.
    */
-  missingCount: number;
-  /**
-   * Which sender is "me": never the one the archive is named after
-   * ("WhatsApp Chat with Ann"), else the busiest sender as a fallback guess.
-   */
-  meIndex: number;
-  /** the clock style the exporting phone used — timestamps render to match */
-  hour12: boolean;
 }
 
 /** The chips in the search drawer, mirroring WhatsApp's own filter row. */
@@ -61,6 +140,11 @@ export const SCOPE_KINDS: Record<Exclude<SearchScope, "all" | "links">, MsgKind[
 };
 
 export const LINK_RE = /(https?:\/\/[^\s<>()]+|www\.[^\s<>()]+)/gi;
+
+export function packedTextAt(messages: PackedMessages, index: number): string {
+  if (index < 0 || index >= messages.timestamps.length) return "";
+  return messages.text.slice(messages.offsets[index] ?? 0, messages.offsets[index + 1] ?? 0);
+}
 
 export function kindFromFileName(name: string): MsgKind {
   const ext = name.split(".").pop()?.toLowerCase() ?? "";
@@ -95,6 +179,7 @@ export function mimeFromFileName(name: string): string {
     aac: "audio/aac",
     amr: "audio/amr",
     pdf: "application/pdf",
+    bin: "application/octet-stream",
   };
   return map[ext] ?? "application/octet-stream";
 }

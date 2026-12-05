@@ -1,11 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import {
-  BlobWriter,
-  TextReader,
-  Uint8ArrayReader,
-  ZipWriter,
-} from "@zip.js/zip.js";
+import { BlobWriter, TextReader, Uint8ArrayReader, ZipWriter } from "@zip.js/zip.js";
 import { ExportArchive } from "../src/lib/whatsapp/archive";
 
 const CHAT = "12/03/2024, 14:22 - Ann: large export works";
@@ -18,6 +13,9 @@ test("reads the transcript and one attachment without extracting the archive", a
   try {
     assert.equal(archive.largestTextEntry(), "_chat.txt");
     assert.equal(await archive.readText("_chat.txt"), CHAT);
+    let streamed = "";
+    await archive.streamText("_chat.txt", (chunk) => (streamed += chunk));
+    assert.equal(streamed, CHAT);
     const image = await archive.readBlob("IMG-0001.jpg", "image/jpeg");
     assert.equal(image?.size, 4);
     assert.deepEqual(new Uint8Array(await image!.arrayBuffer()), new Uint8Array([1, 2, 3, 4]));

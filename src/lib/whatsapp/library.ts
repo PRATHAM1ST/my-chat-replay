@@ -13,6 +13,7 @@
  * Nothing leaves the device.
  */
 
+import { clearCachedChats, deleteCachedChat } from "./index-cache";
 import { clearAllPrefs, clearPrefs } from "./prefs";
 import { clearAllReactions, clearReactions } from "./reactions";
 import { clearAllReplies, clearReplies } from "./replies";
@@ -45,6 +46,8 @@ export interface LibraryEntry {
   handle?: FileSystemFileHandle;
   /** a copy of the archive lives in the vault, so no permission is needed */
   stored?: boolean;
+  /** content fingerprint of the compact reusable parse index */
+  indexKey?: string;
 }
 
 const DB = "wa-library";
@@ -97,6 +100,7 @@ export async function putChat(entry: LibraryEntry) {
 }
 
 export async function removeChat(id: string) {
+  const entry = (await listChats()).find((chat) => chat.id === id);
   try {
     await tx("readwrite", (s) => s.delete(id) as unknown as IDBRequest<undefined>);
   } catch {
@@ -105,6 +109,7 @@ export async function removeChat(id: string) {
   // The user's own archive on disk is never touched — we drop our copy of it,
   // our pointer to it, and everything we stored about the chat.
   await deleteArchive(id);
+  await deleteCachedChat(entry?.indexKey);
   clearPrefs(id);
   clearStars(id);
   clearReplies(id);
@@ -119,6 +124,7 @@ export async function clearChats() {
     /* ignore */
   }
   await clearVault();
+  await clearCachedChats();
   clearAllPrefs();
   clearAllStars();
   clearAllReplies();

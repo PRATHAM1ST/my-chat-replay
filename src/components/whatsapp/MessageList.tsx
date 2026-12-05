@@ -1,11 +1,10 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ChevronDown } from "lucide-react";
-import { dayKey, formatDay, formatTime, nameColor } from "@/lib/whatsapp/format";
-import { charsPerLine, estimateRow } from "@/lib/whatsapp/layout";
+import { dayKey, formatDay, nameColor } from "@/lib/whatsapp/format";
 import { buildMentionRegex } from "@/lib/whatsapp/mentions";
 import type { WaClient } from "@/lib/whatsapp/client";
-import type { Msg } from "@/lib/whatsapp/types";
+import type { MessageStore, Msg } from "@/lib/whatsapp/types";
 import { MessageBubble } from "./MessageBubble";
 
 export interface ScrollPosition {
@@ -15,12 +14,12 @@ export interface ScrollPosition {
 }
 
 interface Props {
-  messages: Msg[];
+  messages: MessageStore;
   senders: string[];
   meIndex: number;
   client: WaClient;
   query: string;
-  matchSet: Set<number>;
+  matchFlags: Uint8Array;
   starredSet: Set<number>;
   onToggleStar: (index: number) => void;
   /** message index -> emoji, curated by the user */
@@ -142,7 +141,7 @@ export function MessageList({
   meIndex,
   client,
   query,
-  matchSet,
+  matchFlags,
   starredSet,
   onToggleStar,
   reactions,
@@ -163,43 +162,15 @@ export function MessageList({
   const [atBottom, setAtBottom] = useState(true);
   const [topDay, setTopDay] = useState<string | null>(null);
   const mentionRe = useMemo(() => buildMentionRegex(senders), [senders]);
-  // Text wraps at a width the estimator can only know by measuring the pane.
-  const [pane, setPane] = useState(0);
-  const cpl = useMemo(() => charsPerLine(pane), [pane]);
-  const group = senders.length > 2;
-
-  useLayoutEffect(() => {
-    const el = parentRef.current;
-    if (!el) return;
-    const apply = () => setPane(el.clientWidth);
-    apply();
-    const ro = new ResizeObserver(apply);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-
+  // The worker's typed height column makes sizing O(1), even for 100k rows.
+  // Visible rows still use exact DOM measurement; only user-added quote and
+  // reaction blocks need a constant adjustment to the packed base height.
   const estimateSize = useCallback(
-    (index: number) => {
-      const msg = messages[index];
-      const prev = index > 0 ? messages[index - 1] : undefined;
-      const newDay = !prev || !msg || dayKey(prev.ts) !== dayKey(msg.ts);
-      return estimateRow(msg, {
-        newDay,
-        showName: group && !!msg && msg.s >= 0 && (newDay || prev?.s !== msg.s),
-        cpl,
-        ratio: client.ratio(msg?.file),
-        quoted: !!msg && replies.has(msg.i),
-        reacted: !!msg && reactions.has(msg.i),
-        grouped: !!msg && msg.kind !== "system" && (!prev || prev.s !== msg.s),
-        // The stamp's own width decides whether it shares the last line, so
-        // the guess has to know what the bubble will actually print.
-        outgoing: !!msg && msg.s === meIndex,
-        starred: !!msg && starredSet.has(msg.i),
-        time: msg ? formatTime(msg.ts) : undefined,
-        pane,
-      });
-    },
-    [messages, client, cpl, pane, group, replies, reactions, meIndex, starredSet],
+    (index: number) =>
+      messages.estimatedHeightAt(index) +
+      (replies.has(index) ? 50 : 0) +
+      (reactions.has(index) ? 24 : 0),
+    [messages, replies, reactions],
   );
 
   const virtualizer = useVirtualizer({
@@ -240,17 +211,15 @@ export function MessageList({
   const items = virtualizer.getVirtualItems();
   const measure = virtualizer.measureElement;
 
-  // Pull attachments in ahead of the reader — nearest rows first — then keep
-  // Extract what is about to come into view, and nothing further. Reaching for
-  // the whole transcript pins every attachment in memory at once — a 500 MB
-  // export turns into 500 MB of live blobs seconds after it opens, and the
-  // pictures actually on screen are the ones that stop appearing.
+  // Pull only small-preview attachments immediately around the reader. Videos,
+  // voice notes and documents resolve when their own bubble mounts; inflating
+  // the whole transcript would pin the entire archive in decoded Blob memory.
   const first = items[0]?.index ?? 0;
   const last = items[items.length - 1]?.index ?? 0;
   useEffect(() => {
     const near: (string | undefined)[] = [];
-    for (let i = Math.max(0, first - 30); i < Math.min(messages.length, last + 60); i++) {
-      near.push(messages[i]?.file);
+    for (let i = Math.max(0, first - 8); i < Math.min(messages.length, last + 16); i++) {
+      near.push(messages.get(i)?.file);
     }
     client.prefetch(near);
   }, [client, messages, first, last]);
@@ -280,7 +249,7 @@ export function MessageList({
   const restoreRef = useRef(restore);
   const lastKey = useRef<string>("");
   useLayoutEffect(() => {
-    const key = `${messages.length}:${messages[0]?.ts ?? 0}`;
+    const key = `${messages.length}:${messages.timestampAt(0)}`;
     if (key === lastKey.current) return;
     lastKey.current = key;
     const saved = restoreRef.current;
@@ -338,7 +307,7 @@ export function MessageList({
       const bottom = distance < 120;
       setAtBottom(bottom);
       const first = virtualizer.getVirtualItemForOffset(el.scrollTop + 12);
-      const msg = first ? messages[first.index] : undefined;
+      const msg = first ? messages.get(first.index) : undefined;
       if (first) {
         pending = {
           index: first.index,
@@ -354,7 +323,7 @@ export function MessageList({
       // The row at the fold may carry its own day divider. When that divider
       // has not been scrolled past yet it is the one the reader sees, so the
       // floating copy would just print the date twice.
-      const prev = first.index > 0 ? messages[first.index - 1] : undefined;
+      const prev = first.index > 0 ? messages.get(first.index - 1) : undefined;
       const ownsDivider = !prev || dayKey(prev.ts) !== dayKey(msg.ts);
       setTopDay(ownsDivider && first.start >= el.scrollTop - 2 ? null : formatDay(msg.ts));
     };
@@ -388,12 +357,12 @@ export function MessageList({
       <div ref={parentRef} className="wa-scroller relative flex-1 overflow-y-auto">
         <div ref={virtualizer.containerRef} className="relative w-full">
           {items.map((vi) => {
-            const msg = messages[vi.index];
+            const msg = messages.get(vi.index);
             if (!msg) return null;
-            const prev = vi.index > 0 ? messages[vi.index - 1] : undefined;
+            const prev = vi.index > 0 ? messages.get(vi.index - 1) : undefined;
 
             const quotedIdx = replies.get(msg.i);
-            const quotedMsg = quotedIdx !== undefined ? messages[quotedIdx] : undefined;
+            const quotedMsg = quotedIdx !== undefined ? messages.get(quotedIdx) : undefined;
             // Quoting yourself reads "You" in your green, exactly like the app.
             const quoted = quotedMsg
               ? {
@@ -437,7 +406,7 @@ export function MessageList({
                   meIndex={meIndex}
                   client={client}
                   query={query}
-                  isMatch={matchSet.has(msg.i)}
+                  isMatch={matchFlags[msg.i] === 1}
                   isActive={activeIndex === msg.i}
                   isStarred={starredSet.has(msg.i)}
                   onToggleStar={onToggleStar}

@@ -230,32 +230,51 @@ export function ContactInfo({
   const [shown, setShown] = useState(PAGE);
 
   const { media, docs, audio, links } = useMemo(() => {
-    const media: Msg[] = [];
-    const docs: Msg[] = [];
-    const audio: Msg[] = [];
     const links: { url: string; msg: Msg }[] = [];
-    for (const msg of chat.messages) {
-      if (msg.file && (msg.kind === "image" || msg.kind === "video" || msg.kind === "sticker"))
-        media.push(msg);
-      else if (msg.kind === "document") docs.push(msg);
-      else if (msg.kind === "audio") audio.push(msg);
-      if (msg.text.length > 3) {
-        LINK_RE.lastIndex = 0;
-        for (const m of msg.text.matchAll(LINK_RE)) links.push({ url: m[0], msg });
+    // Media/doc lists already live as typed index columns. Only the links tab
+    // needs a text pass, and row objects are created solely for actual URLs.
+    for (let i = 0; i < chat.messages.length; i++) {
+      if (!chat.search.links[i]) continue;
+      const text = chat.messages.textAt(i);
+      if (text.length <= 3) continue;
+      LINK_RE.lastIndex = 0;
+      for (const match of text.matchAll(LINK_RE)) {
+        const msg = chat.messages.get(i);
+        if (msg) links.push({ url: match[0], msg });
       }
     }
-    return { media, docs, audio, links };
-  }, [chat.messages]);
+    return {
+      media: chat.mediaIndices,
+      docs: chat.documentIndices,
+      audio: chat.audioIndices,
+      links,
+    };
+  }, [
+    chat.messages,
+    chat.mediaIndices,
+    chat.documentIndices,
+    chat.audioIndices,
+    chat.search.links,
+  ]);
 
   const starredMsgs = useMemo(
-    () => chat.messages.filter((msg) => starred.has(msg.i)),
+    () =>
+      Array.from(starred)
+        .sort((a, b) => a - b)
+        .map((index) => chat.messages.get(index))
+        .filter((msg): msg is Msg => !!msg),
     [chat.messages, starred],
   );
 
   useEffect(() => setShown(PAGE), [tab]);
 
   const counts = { media: media.length, links: links.length, docs: docs.length + audio.length };
-  const fileDocs = useMemo(() => [...docs, ...audio], [docs, audio]);
+  const fileDocs = useMemo(() => {
+    const combined = new Int32Array(docs.length + audio.length);
+    combined.set(docs);
+    combined.set(audio, docs.length);
+    return combined;
+  }, [docs, audio]);
 
   return (
     <aside className="wa-slide-in absolute inset-0 z-30 flex min-h-0 flex-col border-l border-wa-divider bg-wa-app md:static md:w-[400px] md:shrink-0 lg:w-[430px]">
@@ -304,8 +323,8 @@ export function ContactInfo({
           </div>
           {chat.messages.length > 0 && (
             <p className="mt-3 border-t border-wa-divider pt-3 text-[12.5px] text-wa-meta">
-              {formatDay(chat.messages[0]?.ts ?? 0)} —{" "}
-              {formatDay(chat.messages[chat.messages.length - 1]?.ts ?? 0)}
+              {formatDay(chat.messages.timestampAt(0))} —{" "}
+              {formatDay(chat.messages.timestampAt(chat.messages.length - 1))}
             </p>
           )}
         </Card>
@@ -374,9 +393,12 @@ export function ContactInfo({
             (media.length ? (
               <>
                 <div className="grid grid-cols-3 gap-1">
-                  {media.slice(0, shown).map((msg) => (
-                    <MediaThumb key={msg.i} msg={msg} client={client} onOpen={onOpenMedia} />
-                  ))}
+                  {Array.from(media.slice(0, shown), (index) => {
+                    const msg = chat.messages.get(index);
+                    return msg ? (
+                      <MediaThumb key={msg.i} msg={msg} client={client} onOpen={onOpenMedia} />
+                    ) : null;
+                  })}
                 </div>
                 {shown < media.length && (
                   <button
@@ -425,29 +447,33 @@ export function ContactInfo({
           {tab === "docs" &&
             (fileDocs.length ? (
               <ul className="divide-y divide-wa-divider">
-                {fileDocs.slice(0, shown).map((msg) => (
-                  <li
-                    key={msg.i}
-                    className="flex items-center gap-3 px-1 py-2.5 transition-colors hover:bg-wa-hover"
-                  >
-                    <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-wa-hover text-wa-meta">
-                      {msg.kind === "audio" ? (
-                        <Headphones className="size-4" />
-                      ) : (
-                        <FileText className="size-4" />
-                      )}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[14px] text-wa-panel-foreground">
-                        {msg.label || msg.file?.split("/").pop() || "Document"}
+                {Array.from(fileDocs.slice(0, shown), (index) => {
+                  const msg = chat.messages.get(index);
+                  if (!msg) return null;
+                  return (
+                    <li
+                      key={msg.i}
+                      className="flex items-center gap-3 px-1 py-2.5 transition-colors hover:bg-wa-hover"
+                    >
+                      <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-wa-hover text-wa-meta">
+                        {msg.kind === "audio" ? (
+                          <Headphones className="size-4" />
+                        ) : (
+                          <FileText className="size-4" />
+                        )}
                       </span>
-                      <span className="block truncate text-[12px] text-wa-meta">
-                        {msg.s === meIndex ? "You" : (senders[msg.s] ?? "Unknown")} ·{" "}
-                        {formatDay(msg.ts)}
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[14px] text-wa-panel-foreground">
+                          {msg.label || msg.file?.split("/").pop() || "Document"}
+                        </span>
+                        <span className="block truncate text-[12px] text-wa-meta">
+                          {msg.s === meIndex ? "You" : (senders[msg.s] ?? "Unknown")} ·{" "}
+                          {formatDay(msg.ts)}
+                        </span>
                       </span>
-                    </span>
-                  </li>
-                ))}
+                    </li>
+                  );
+                })}
               </ul>
             ) : (
               <p className="px-1 py-4 text-[13.5px] text-wa-meta">No documents in this chat</p>

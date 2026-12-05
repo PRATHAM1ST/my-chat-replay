@@ -1,4 +1,5 @@
-import type { ParsedChat, SearchScope } from "./types";
+import { hydrateChat } from "./store";
+import type { PackedChat, ParsedChat, SearchScope } from "./types";
 
 type Pending = { resolve: (v: unknown) => void; reject: (e: unknown) => void };
 
@@ -20,7 +21,8 @@ interface Held extends MediaResult {
 }
 
 /** How much released media to keep around for a quick scroll back. */
-const IDLE_BUDGET = 48 * 1024 * 1024;
+const IDLE_BUDGET = 32 * 1024 * 1024;
+const PREFETCH_LIMIT = 24;
 
 /** Talks to the parsing worker. All heavy work happens off the main thread. */
 export class WaClient {
@@ -51,6 +53,7 @@ export class WaClient {
   private inflight = new Map<string, Promise<MediaResult>>();
   /** Names queued for background prefetch, drained a few at a time. */
   private queue: string[] = [];
+  private queued = new Set<string>();
   private active = 0;
 
   /**
@@ -84,7 +87,9 @@ export class WaClient {
         if (known)
           for (const [name, r] of Object.entries(known)) this.rememberRatio(name, r.w, r.h);
         this.archivePresent = d.hasArchive !== false;
-        this.loadResolve?.(d.chat as ParsedChat);
+        const parsed = hydrateChat(d.chat as PackedChat);
+        if (typeof d.sourceKey === "string") parsed.sourceKey = d.sourceKey;
+        this.loadResolve?.(parsed);
         this.loadResolve = null;
         this.loadReject = null;
         break;
@@ -179,8 +184,13 @@ export class WaClient {
    */
   prefetch(names: (string | undefined)[]) {
     for (const n of names) {
-      if (!n || this.held.has(n) || this.inflight.has(n)) continue;
-      if (!this.queue.includes(n)) this.queue.push(n);
+      // Only artwork benefits from speculative decoding. A nearby 2 GB video
+      // must never displace the pictures the reader is actually approaching.
+      if (!n || !/\.(jpe?g|png|gif|webp|avif|bmp)$/i.test(n)) continue;
+      if (this.held.has(n) || this.inflight.has(n) || this.queued.has(n)) continue;
+      if (this.queue.length >= PREFETCH_LIMIT) break;
+      this.queue.push(n);
+      this.queued.add(n);
     }
     this.drain();
   }
@@ -188,6 +198,7 @@ export class WaClient {
   private drain() {
     while (!this.dead && this.active < 3 && this.queue.length) {
       const name = this.queue.shift()!;
+      this.queued.delete(name);
       if (this.held.has(name)) continue;
       this.active++;
       this.media(name)
@@ -262,6 +273,7 @@ export class WaClient {
     this.pending.clear();
     this.inflight.clear();
     this.queue = [];
+    this.queued.clear();
 
     for (const v of this.held.values()) URL.revokeObjectURL(v.url);
     this.held.clear();

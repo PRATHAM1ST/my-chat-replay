@@ -16,7 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { formatDay, formatTime, nameColor } from "@/lib/whatsapp/format";
-import type { Msg, SearchScope } from "@/lib/whatsapp/types";
+import type { MessageStore, SearchScope } from "@/lib/whatsapp/types";
 import {
   Chip,
   Emoji,
@@ -29,7 +29,7 @@ import {
 } from "./ui";
 
 interface Props {
-  messages: Msg[];
+  messages: MessageStore;
   senders: string[];
   meIndex: number;
   query: string;
@@ -302,7 +302,7 @@ export function SearchPanel({
         <div className="relative w-full" style={{ height: `${virtualizer.getTotalSize()}px` }}>
           {rows.map((vi) => {
             const gi = matches[vi.index] ?? 0;
-            const msg = messages[gi];
+            const msg = messages.get(gi);
             if (!msg) return null;
             const isCurrent = vi.index === matchPos;
             const name = msg.s === meIndex ? "You" : (senders[msg.s] ?? "Unknown");

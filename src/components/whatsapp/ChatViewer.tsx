@@ -205,6 +205,7 @@ export function ChatViewer() {
           chatName: stored.chatName ?? parsed.chatName,
           msgCount: parsed.messages.length,
           mediaCount: parsed.mediaCount,
+          ...(parsed.sourceKey ? { indexKey: parsed.sourceKey } : {}),
           ...(handle ? { handle } : {}),
         };
         await putChat(entry);
@@ -338,6 +339,7 @@ export function ChatViewer() {
         chatName: stored.chatName ?? parsed.chatName,
         msgCount: parsed.messages.length,
         mediaCount: parsed.mediaCount,
+        ...(parsed.sourceKey ? { indexKey: parsed.sourceKey } : {}),
       };
       await putChat(entry);
       if (vaultSupported && file.size <= MAX_VAULT_COPY_BYTES) {
@@ -558,28 +560,28 @@ export function ChatViewer() {
     };
   }, [chat, debounced, sender, scope]);
 
-  const matchSet = useMemo(() => new Set(Array.from(matches)), [matches]);
+  const matchFlags = useMemo(() => {
+    const flags = new Uint8Array(chat?.messages.length ?? 0);
+    for (const index of matches) flags[index] = 1;
+    return flags;
+  }, [matches, chat?.messages.length]);
 
   const senderNames = useMemo(() => (chat ? displayNames(chat.senders, prefs) : []), [chat, prefs]);
   const chatName = prefs.chatName ?? chat?.chatName ?? "Chat";
 
-  /** every image/video/sticker in order — the carousel's playlist */
-  const mediaMsgs = useMemo(
-    () =>
-      chat
-        ? chat.messages.filter(
-            (m) => m.file && (m.kind === "image" || m.kind === "video" || m.kind === "sticker"),
-          )
-        : [],
-    [chat],
-  );
-
   const openMedia = useCallback(
     (msg: Msg) => {
-      const at = mediaMsgs.findIndex((m) => m.i === msg.i);
-      setLightboxIdx(at === -1 ? null : at);
+      const indices = chat?.mediaIndices ?? new Int32Array(0);
+      let lo = 0;
+      let hi = indices.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if ((indices[mid] ?? -1) < msg.i) lo = mid + 1;
+        else hi = mid;
+      }
+      setLightboxIdx(indices[lo] === msg.i ? lo : null);
     },
-    [mediaMsgs],
+    [chat?.mediaIndices],
   );
 
   // Prefs are also written outside React (scroll position, every ~400ms while
@@ -680,10 +682,10 @@ export function ChatViewer() {
       let hi = msgs.length;
       while (lo < hi) {
         const mid = (lo + hi) >> 1;
-        if ((msgs[mid]?.ts ?? 0) < target) lo = mid + 1;
+        if (msgs.timestampAt(mid) < target) lo = mid + 1;
         else hi = mid;
       }
-      jumpTo(msgs[Math.min(lo, msgs.length - 1)]?.i ?? 0);
+      jumpTo(Math.min(lo, msgs.length - 1));
     },
     [chat, jumpTo],
   );
@@ -843,7 +845,7 @@ export function ChatViewer() {
               meIndex={meIndex}
               client={client}
               query={debounced}
-              matchSet={matchSet}
+              matchFlags={matchFlags}
               starredSet={stars}
               onToggleStar={toggleStar}
               reactions={reactions}
@@ -925,7 +927,8 @@ export function ChatViewer() {
       )}
 
       <Lightbox
-        items={mediaMsgs}
+        messages={chat?.messages ?? null}
+        indices={chat?.mediaIndices ?? new Int32Array(0)}
         index={lightboxIdx}
         client={client}
         senders={senderNames}
