@@ -16,7 +16,7 @@ interface Props {
 const POINTS = [
   { icon: MessageSquare, text: "Reads like the real thing — bubbles, days, ticks and all" },
   { icon: Search, text: "Search every message, photo, link and document" },
-  { icon: Sparkles, text: "Handles hundreds of megabytes without breaking a sweat" },
+  { icon: Sparkles, text: "Opens multi-gigabyte exports without loading them all at once" },
 ];
 
 export function DropZone({ onFiles, busy, phase, pct, error }: Props) {

@@ -44,6 +44,8 @@ import { SearchPanel } from "./SearchPanel";
 import { Toast } from "./ui";
 
 const EMPTY = new Int32Array(0);
+/** Large exports stay at their original path instead of filling device storage. */
+const MAX_VAULT_COPY_BYTES = 1024 * 1024 * 1024;
 
 export function ChatViewer() {
   const clientRef = useRef<WaClient | null>(null);
@@ -218,7 +220,7 @@ export function ChatViewer() {
         // Keep our own copy so this chat reopens without a permission prompt —
         // in the background, because the transcript is already on screen.
         void (async () => {
-          if (!vaultSupported || (await hasArchive(id))) {
+          if (!vaultSupported || file.size > MAX_VAULT_COPY_BYTES || (await hasArchive(id))) {
             if (await hasArchive(id)) await putChat({ ...entry, stored: true });
             void refreshLibrary();
             return;
@@ -240,7 +242,13 @@ export function ChatViewer() {
         clientRef.current = null;
         setBusy(false);
         if ((e as Error)?.name !== "AbortError") {
-          setError(e instanceof Error ? e.message : String(e));
+          setError(
+            (e as Error)?.name === "NotReadableError"
+              ? "This ZIP could not be read. If you reopened a saved chat, choose the file again — it may have been moved, renamed, or disconnected."
+              : e instanceof Error
+                ? e.message
+                : String(e),
+          );
         }
       }
       if (loadSeq.current === seq) setBusyId(null);
@@ -332,7 +340,7 @@ export function ChatViewer() {
         mediaCount: parsed.mediaCount,
       };
       await putChat(entry);
-      if (vaultSupported) {
+      if (vaultSupported && file.size <= MAX_VAULT_COPY_BYTES) {
         try {
           await saveArchive(id, file);
           await putChat({ ...entry, stored: true });

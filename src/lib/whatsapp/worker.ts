@@ -1,5 +1,5 @@
 /// <reference lib="webworker" />
-import { unzipSync } from "fflate";
+import { ExportArchive } from "./archive";
 import { parseChat } from "./parse";
 import {
   LINK_RE,
@@ -10,7 +10,7 @@ import {
   type SearchScope,
 } from "./types";
 
-let archive: Uint8Array | null = null;
+let archive: ExportArchive | null = null;
 let messages: Msg[] = [];
 let haystack: string[] = [];
 /** message indices that contain at least one URL — precomputed once */
@@ -18,11 +18,11 @@ let linkFlags: Uint8Array = new Uint8Array(0);
 
 /**
  * Extracted attachments are cached in the worker so scrolling back over media
- * never re-inflates it. Bytes are transferred to the main thread, so the cache
- * keeps its own copy and stays bounded by total size, not entry count.
+ * never re-inflates it. Blobs are structured-cloned to the main thread without
+ * copying their bytes, and the cache stays bounded by total size, not entries.
  */
 const MEDIA_CACHE_BYTES = 48 * 1024 * 1024;
-const mediaCache = new Map<string, Uint8Array>();
+const mediaCache = new Map<string, Blob>();
 let mediaCacheBytes = 0;
 
 function post(msg: unknown, transfer?: Transferable[]) {
@@ -35,50 +35,43 @@ function chatNameFromTxt(name: string) {
   return m?.[1] ? m[1].trim() : base === "_chat" ? "Chat" : base;
 }
 
-function reset() {
+async function reset() {
   mediaCache.clear();
   mediaCacheBytes = 0;
   // The previous chat's archive has to go with it. Leaving it behind lets a
   // bare .txt opened afterwards resolve attachments out of the chat before it
   // — the same file names recur across exports, so it would even find some.
+  const previous = archive;
   archive = null;
+  await previous?.close().catch(() => undefined);
 }
 
 async function load(file: File) {
-  reset();
+  await reset();
   post({ type: "progress", phase: "Reading file", pct: 0.05 });
-  const buf = new Uint8Array(await file.arrayBuffer());
 
   let text = "";
   let names: string[] = [];
   let chatName = file.name.replace(/\.(zip|txt)$/i, "");
 
   if (/\.txt$/i.test(file.name)) {
-    text = new TextDecoder("utf-8").decode(buf);
+    text = await file.text();
     chatName = chatNameFromTxt(file.name);
   } else {
-    post({ type: "progress", phase: "Reading archive", pct: 0.2 });
-    archive = buf;
-    const all: string[] = [];
-    const out = unzipSync(buf, {
-      filter: (f) => {
-        if (f.name.startsWith("__MACOSX") || f.name.endsWith("/")) return false;
-        all.push(f.name);
-        return /\.txt$/i.test(f.name);
-      },
-    });
-    names = all;
-    // pick the biggest .txt (the transcript)
-    let best = "";
-    let bestLen = -1;
-    for (const [n, bytes] of Object.entries(out)) {
-      if (bytes.length > bestLen) {
-        bestLen = bytes.length;
-        best = n;
-      }
-    }
+    post({ type: "progress", phase: "Reading archive", pct: 0.12 });
+    // Only the ZIP directory is read here. The 5+ GB of attachments remain in
+    // the File on disk until an individual bubble actually needs one.
+    archive = await ExportArchive.open(file);
+    names = archive.names;
+    const best = archive.largestTextEntry();
     if (!best) throw new Error("No chat .txt file found inside the zip.");
-    text = new TextDecoder("utf-8").decode(out[best]);
+    text = await archive.readText(best, (read, total) => {
+      post({
+        type: "progress",
+        phase: "Reading transcript",
+        pct: 0.12 + (read / Math.max(1, total)) * 0.23,
+      });
+    });
     chatName = chatNameFromTxt(best);
   }
 
@@ -104,7 +97,7 @@ async function load(file: File) {
     }
     for (const name of wanted) {
       try {
-        const one = unzipSync(archive, { filter: (f) => f.name === name })[name];
+        const one = await archive.readBytes(name);
         const dim = one && imageSize(one);
         if (dim) ratios[name] = dim;
       } catch {
@@ -196,42 +189,45 @@ function query(id: number, text: string, sender: number | null, scope: SearchSco
   post({ type: "query", id, matches: mt }, [mt.buffer]);
 }
 
-function remember(name: string, bytes: Uint8Array) {
-  if (bytes.byteLength > MEDIA_CACHE_BYTES / 3) return;
-  mediaCache.set(name, bytes);
-  mediaCacheBytes += bytes.byteLength;
+function remember(name: string, blob: Blob) {
+  if (blob.size > MEDIA_CACHE_BYTES / 3) return;
+  mediaCache.set(name, blob);
+  mediaCacheBytes += blob.size;
   while (mediaCacheBytes > MEDIA_CACHE_BYTES) {
     const oldest = mediaCache.keys().next().value as string | undefined;
     if (oldest === undefined) break;
-    mediaCacheBytes -= mediaCache.get(oldest)?.byteLength ?? 0;
+    mediaCacheBytes -= mediaCache.get(oldest)?.size ?? 0;
     mediaCache.delete(oldest);
   }
 }
 
-function media(id: number, name: string) {
+async function media(id: number, name: string) {
   const cached = mediaCache.get(name);
   if (cached) {
-    // refresh recency, then hand out a copy so the cache keeps its buffer
+    // Refresh recency. Blobs structured-clone by reference, so this does not
+    // duplicate the attachment in the worker and on the main thread.
     mediaCache.delete(name);
     mediaCache.set(name, cached);
-    const copy = cached.slice();
-    post({ type: "media", id, bytes: copy, mime: mimeFromFileName(name) }, [copy.buffer]);
+    post({ type: "media", id, blob: cached, mime: mimeFromFileName(name) });
     return;
   }
-  if (!archive) {
+  const source = archive;
+  if (!source) {
     post({ type: "media", id, error: "no archive" });
     return;
   }
   try {
-    const out = unzipSync(archive, { filter: (f) => f.name === name });
-    const bytes = out[name];
-    if (!bytes) {
+    const mime = mimeFromFileName(name);
+    const blob = await source.readBlob(name, mime);
+    if (!blob) {
       post({ type: "media", id, error: "not found" });
       return;
     }
-    remember(name, bytes);
-    const copy = bytes.slice();
-    post({ type: "media", id, bytes: copy, mime: mimeFromFileName(name) }, [copy.buffer]);
+    // A newly opened chat replaces the archive. Never put its predecessor's
+    // attachment into the new chat's cache if an old read settles late.
+    if (source !== archive) return;
+    remember(name, blob);
+    post({ type: "media", id, blob, mime });
   } catch (e) {
     post({ type: "media", id, error: String(e) });
   }
@@ -240,10 +236,12 @@ function media(id: number, name: string) {
 self.onmessage = (e: MessageEvent) => {
   const d = e.data;
   if (d.type === "load") {
-    load(d.file).catch((err) => post({ type: "error", message: String(err?.message ?? err) }));
+    load(d.file).catch((err) =>
+      post({ type: "error", message: String(err?.message ?? err), name: err?.name }),
+    );
   } else if (d.type === "query") {
     query(d.id, d.text, d.sender, d.scope);
   } else if (d.type === "media") {
-    media(d.id, d.name);
+    void media(d.id, d.name);
   }
 };

@@ -89,11 +89,14 @@ export class WaClient {
         this.loadReject = null;
         break;
       }
-      case "error":
-        this.loadReject?.(new Error(d.message));
+      case "error": {
+        const error = new Error(d.message);
+        if (d.name) error.name = d.name;
+        this.loadReject?.(error);
         this.loadReject = null;
         this.loadResolve = null;
         break;
+      }
       case "query":
       case "media": {
         const p = this.pending.get(d.id);
@@ -145,7 +148,7 @@ export class WaClient {
       this.worker.postMessage({ type: "media", id, name });
     })
       .then((d) => {
-        const blob = new Blob([d.bytes], { type: d.mime });
+        const blob = d.blob as Blob;
         const res: Held = { url: URL.createObjectURL(blob), mime: d.mime, size: blob.size };
         this.inflight.delete(name);
         if (this.dead) {
