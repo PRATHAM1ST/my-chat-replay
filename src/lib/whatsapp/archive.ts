@@ -85,6 +85,11 @@ export class ExportArchive {
     if (tail) onchunk(tail);
   }
 
+  /** Uncompressed size of an entry, or -1 when it is not in the archive. */
+  sizeOf(name: string): number {
+    return this.entries.get(name)?.uncompressedSize ?? -1;
+  }
+
   async readBytes(name: string): Promise<Uint8Array<ArrayBuffer> | null> {
     const entry = this.entries.get(name);
     if (!entry) return null;

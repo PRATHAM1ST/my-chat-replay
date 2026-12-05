@@ -51,6 +51,8 @@ export class WaClient {
   private idle: string[] = [];
   private idleBytes = 0;
   private inflight = new Map<string, Promise<MediaResult>>();
+  /** request id of each inflight extraction, so it can be cancelled */
+  private inflightId = new Map<string, number>();
   /** Names queued for background prefetch, drained a few at a time. */
   private queue: string[] = [];
   private queued = new Set<string>();
@@ -154,6 +156,7 @@ export class WaClient {
       this.worker.postMessage({ type: "media", id, name });
     })
       .then((d) => {
+        this.inflightId.delete(name);
         const blob = d.blob as Blob;
         const res: Held = { url: URL.createObjectURL(blob), mime: d.mime, size: blob.size };
         this.inflight.delete(name);
@@ -167,9 +170,14 @@ export class WaClient {
       })
       .catch((e) => {
         this.inflight.delete(name);
+        this.inflightId.delete(name);
+        // cancelled, but something started showing it again meanwhile
+        if (!this.dead && String(e?.message) === "cancelled" && this.refs.get(name))
+          return this.media(name);
         throw e;
       });
     this.inflight.set(name, p);
+    this.inflightId.set(name, id);
     return p;
   }
 
@@ -238,6 +246,10 @@ export class WaClient {
       return;
     }
     this.refs.delete(name);
+    // Scrolled past before it was extracted: drop the job if it has not started.
+    const pendingId = this.inflightId.get(name);
+    if (pendingId !== undefined && !this.queued.has(name))
+      this.worker.postMessage({ type: "cancel", id: pendingId });
     const entry = this.held.get(name);
     if (entry) this.park(name, entry);
   }
@@ -282,6 +294,7 @@ export class WaClient {
     for (const p of this.pending.values()) p.reject(gone);
     this.pending.clear();
     this.inflight.clear();
+    this.inflightId.clear();
     this.queue = [];
     this.queued.clear();
 

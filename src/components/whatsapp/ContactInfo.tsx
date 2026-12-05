@@ -14,10 +14,12 @@ import {
   Play,
   Star,
   X,
+  Sticker,
 } from "lucide-react";
 import type { WaClient } from "@/lib/whatsapp/client";
 import { formatDay } from "@/lib/whatsapp/format";
-import { LINK_RE, type Msg, type ParsedChat } from "@/lib/whatsapp/types";
+import { LINK_RE, isStickerPack, type Msg, type ParsedChat } from "@/lib/whatsapp/types";
+import { StickerPack } from "./SpecialAttachments";
 import { Avatar, Chip, Emoji, IconButton } from "./ui";
 import { useMediaUrl } from "./useMediaUrl";
 
@@ -209,7 +211,7 @@ const KIND_LABEL: Record<string, string> = {
   call: "Call",
 };
 
-type Tab = "media" | "links" | "docs" | "starred";
+type Tab = "media" | "links" | "docs" | "stickers" | "starred";
 
 export function ContactInfo({
   chat,
@@ -267,6 +269,14 @@ export function ContactInfo({
   );
 
   useEffect(() => setShown(PAGE), [tab]);
+
+  const { stickers, packs } = useMemo(() => {
+    const stickers: number[] = [];
+    const packs: number[] = [];
+    for (const i of media) if (chat.messages.kindAt(i) === "sticker") stickers.push(i);
+    for (const i of docs) if (isStickerPack(chat.messages.get(i)?.file)) packs.push(i);
+    return { stickers, packs };
+  }, [chat.messages, media, docs]);
 
   const counts = { media: media.length, links: links.length, docs: docs.length + audio.length };
   const fileDocs = useMemo(() => {
@@ -384,6 +394,9 @@ export function ContactInfo({
             <Chip active={tab === "docs"} onClick={() => setTab("docs")}>
               <FileText className="size-3.5" /> Docs {counts.docs}
             </Chip>
+            <Chip active={tab === "stickers"} onClick={() => setTab("stickers")}>
+              <Sticker className="size-3.5" /> Stickers {stickers.length + packs.length}
+            </Chip>
             <Chip active={tab === "starred"} onClick={() => setTab("starred")}>
               <Star className="size-3.5" /> Starred {starredMsgs.length}
             </Chip>
@@ -412,6 +425,35 @@ export function ContactInfo({
               </>
             ) : (
               <p className="px-1 py-4 text-[13.5px] text-wa-meta">No media in this export</p>
+            ))}
+
+          {tab === "stickers" &&
+            (stickers.length || packs.length ? (
+              <div className="space-y-3">
+                {packs.slice(0, shown).map((index) => {
+                  const file = chat.messages.get(index)?.file;
+                  return file ? <StickerPack key={index} file={file} client={client} /> : null;
+                })}
+                <div className="grid grid-cols-4 gap-1">
+                  {stickers.slice(0, shown).map((index) => {
+                    const msg = chat.messages.get(index);
+                    return msg ? (
+                      <MediaThumb key={msg.i} msg={msg} client={client} onOpen={onOpenMedia} />
+                    ) : null;
+                  })}
+                </div>
+                {shown < Math.max(stickers.length, packs.length) && (
+                  <button
+                    type="button"
+                    onClick={() => setShown((s) => s + PAGE * 2)}
+                    className="w-full cursor-pointer rounded-lg bg-wa-hover py-2 text-[13.5px] font-medium text-wa-teal transition-colors hover:bg-wa-active dark:text-wa-green"
+                  >
+                    Show more
+                  </button>
+                )}
+              </div>
+            ) : (
+              <p className="px-1 py-4 text-[13.5px] text-wa-meta">No stickers in this chat</p>
             ))}
 
           {tab === "links" &&
@@ -521,7 +563,7 @@ export function ContactInfo({
               </p>
             ))}
 
-          {tab !== "media" &&
+          {tab !== "media" && tab !== "stickers" &&
             ((tab === "links"
               ? links.length
               : tab === "starred"

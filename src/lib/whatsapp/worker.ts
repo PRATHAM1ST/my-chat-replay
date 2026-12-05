@@ -21,6 +21,8 @@ function chatNameFromTxt(name: string) {
 }
 
 async function reset() {
+  for (const job of waiting) post({ type: "media", id: job.id, error: "no archive" });
+  waiting = [];
   chat = null;
   search = null;
   const previous = archive;
@@ -87,7 +89,69 @@ function query(id: number, text: string, sender: number | null, scope: SearchSco
   post({ type: "query", id, matches }, [matches.buffer]);
 }
 
-async function media(id: number, name: string) {
+/**
+ * Attachment extraction is scheduled, not fired all at once. Every inflate
+ * shares this one thread, so a few 100 MB videos started together used to
+ * starve every photo and sticker on screen for minutes. Jobs run smallest
+ * first, a few at a time, with only one large file in flight; jobs whose
+ * bubble scrolled away are cancelled before they start.
+ */
+interface Job {
+  id: number;
+  name: string;
+  size: number;
+}
+const LARGE = 8 * 1024 * 1024;
+const SLOTS = 3;
+let waiting: Job[] = [];
+let running = 0;
+let runningLarge = 0;
+
+function media(id: number, name: string) {
+  const source = archive;
+  if (!source) {
+    post({ type: "media", id, error: "no archive" });
+    return;
+  }
+  const size = source.sizeOf(name);
+  if (size < 0) {
+    post({ type: "media", id, error: "not found" });
+    return;
+  }
+  waiting.push({ id, name, size });
+  pump();
+}
+
+function cancel(id: number) {
+  const at = waiting.findIndex((j) => j.id === id);
+  if (at === -1) return;
+  waiting.splice(at, 1);
+  post({ type: "media", id, error: "cancelled" });
+}
+
+function pump() {
+  while (running < SLOTS && waiting.length) {
+    let pick = -1;
+    for (let i = 0; i < waiting.length; i++) {
+      const job = waiting[i]!;
+      if (job.size >= LARGE && runningLarge > 0) continue;
+      if (pick === -1 || job.size < waiting[pick]!.size) pick = i;
+    }
+    if (pick === -1) return;
+    const [job] = waiting.splice(pick, 1);
+    if (!job) return;
+    const large = job.size >= LARGE;
+    running++;
+    if (large) runningLarge++;
+    void extract(job).finally(() => {
+      running--;
+      if (large) runningLarge--;
+      pump();
+    });
+  }
+}
+
+async function extract({ id, name }: Job) {
   const source = archive;
   if (!source) {
     post({ type: "media", id, error: "no archive" });
@@ -96,12 +160,8 @@ async function media(id: number, name: string) {
   try {
     const mime = mimeFromFileName(name);
     const blob = await source.readBlob(name, mime);
-    if (!blob) {
-      post({ type: "media", id, error: "not found" });
-      return;
-    }
-    if (source !== archive) return;
-    post({ type: "media", id, blob, mime });
+    if (!blob) post({ type: "media", id, error: "not found" });
+    else post({ type: "media", id, blob, mime });
   } catch (e) {
     post({ type: "media", id, error: String(e) });
   }
@@ -146,7 +206,9 @@ self.onmessage = (e: MessageEvent) => {
   } else if (d.type === "query") {
     query(d.id, d.text, d.sender, d.scope);
   } else if (d.type === "media") {
-    void media(d.id, d.name);
+    media(d.id, d.name);
+  } else if (d.type === "cancel") {
+    cancel(d.id);
   } else if (d.type === "pack") {
     void pack(d.id, d.name);
   }
