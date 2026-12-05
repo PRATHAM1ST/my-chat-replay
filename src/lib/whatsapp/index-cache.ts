@@ -9,6 +9,7 @@ interface CacheRecord {
   id: string;
   savedAt: number;
   approxBytes: number;
+  parser?: number;
   chat: PackedChat;
 }
 
@@ -89,6 +90,9 @@ export async function fingerprintFile(file: Blob): Promise<string> {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+/** Bump when parsing rules change so saved indexes are rebuilt once. */
+const PARSER_REVISION = 2;
+
 export async function getCachedChat(id: string): Promise<PackedChat | null> {
   if (typeof indexedDB === "undefined") return null;
   try {
@@ -96,7 +100,7 @@ export async function getCachedChat(id: string): Promise<PackedChat | null> {
       "readonly",
       (store) => store.get(id) as IDBRequest<CacheRecord | undefined>,
     );
-    if (record?.chat.version !== 1) return null;
+    if (record?.chat.version !== 1 || record.parser !== PARSER_REVISION) return null;
     if (record.chat.messages.offsets.length !== record.chat.messages.timestamps.length + 1)
       return null;
     if (record.chat.messages.estimatedHeights?.length !== record.chat.messages.timestamps.length)
@@ -113,6 +117,7 @@ export async function putCachedChat(id: string, chat: PackedChat): Promise<void>
     const record: CacheRecord = {
       id,
       savedAt: Date.now(),
+      parser: PARSER_REVISION,
       approxBytes: approximateBytes(chat),
       chat,
     };

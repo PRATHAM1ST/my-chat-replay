@@ -14,3 +14,4 @@
 ## Architecture
 
 - Keep WhatsApp transcript parsing and index construction in the worker, using packed typed columns and content-fingerprinted local indexes; render rows lazily and read media on demand so multi-GB exports do not require whole-file memory.
+- Sticker packs (STK_PK-*.zip/.enc nested ZIPs) are opened in the worker on demand and contact .vcf files parsed client-side; bump PARSER_REVISION in index-cache.ts whenever parsing rules change so saved indexes rebuild.

@@ -183,3 +183,19 @@ export function mimeFromFileName(name: string): string {
   };
   return map[ext] ?? "application/octet-stream";
 }
+
+/** WhatsApp sticker-pack shares: a nested ZIP of .webp stickers, sometimes named .enc. */
+export function isStickerPack(name: string | undefined): boolean {
+  if (!name) return false;
+  const base = name.split("/").pop() ?? name;
+  return /^STK_PK-.*\.(zip|enc)$/i.test(base) || /\.(wastickers|enc)$/i.test(base);
+}
+
+export function isVCard(name: string | undefined): boolean {
+  return !!name && /\.vcf$/i.test(name);
+}
+
+export interface PackSticker {
+  name: string;
+  blob: Blob;
+}

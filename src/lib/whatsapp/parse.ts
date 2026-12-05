@@ -129,7 +129,10 @@ export class IncrementalChatParser {
 
     if (rawName) {
       const name = rawName.trim();
-      const resolved = this.lookup.get(fileKey(name));
+      // Android writes extensionless files as "DOC-…-WA0018." — the archive
+      // entry has no trailing dot.
+      const resolved =
+        this.lookup.get(fileKey(name)) ?? this.lookup.get(fileKey(name.replace(/\.+$/, "")));
       file = resolved;
       kind = kindFromFileName(name);
       body = ios

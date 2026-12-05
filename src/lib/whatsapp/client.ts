@@ -1,5 +1,5 @@
 import { hydrateChat } from "./store";
-import type { PackedChat, ParsedChat, SearchScope } from "./types";
+import type { PackSticker, PackedChat, ParsedChat, SearchScope } from "./types";
 
 type Pending = { resolve: (v: unknown) => void; reject: (e: unknown) => void };
 
@@ -103,6 +103,7 @@ export class WaClient {
         break;
       }
       case "query":
+      case "pack":
       case "media": {
         const p = this.pending.get(d.id);
         if (!p) return;
@@ -170,6 +171,15 @@ export class WaClient {
       });
     this.inflight.set(name, p);
     return p;
+  }
+
+  /** Stickers inside a shared sticker pack; the caller owns the blobs. */
+  pack(name: string): Promise<PackSticker[]> {
+    const id = ++this.id;
+    return new Promise<{ stickers: PackSticker[] }>((resolve, reject) => {
+      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
+      this.worker.postMessage({ type: "pack", id, name });
+    }).then((d) => d.stickers);
   }
 
   /** The attachment's url when it is already extracted and ready to paint. */

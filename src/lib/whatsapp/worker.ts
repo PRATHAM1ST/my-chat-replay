@@ -4,7 +4,7 @@ import { fingerprintFile, getCachedChat, putCachedChat } from "./index-cache";
 import { IncrementalChatParser } from "./parse";
 import { ChatSearch } from "./search";
 import { hydrateChat } from "./store";
-import { mimeFromFileName, type PackedChat, type SearchScope } from "./types";
+import { mimeFromFileName, type PackSticker, type PackedChat, type SearchScope } from "./types";
 
 let archive: ExportArchive | null = null;
 let chat: PackedChat | null = null;
@@ -107,6 +107,36 @@ async function media(id: number, name: string) {
   }
 }
 
+/** Open a sticker pack (a ZIP nested inside the export) and list its stickers. */
+async function pack(id: number, name: string) {
+  const source = archive;
+  if (!source) return post({ type: "pack", id, error: "no archive" });
+  try {
+    const blob = await source.readBlob(name, "application/zip");
+    if (!blob) return post({ type: "pack", id, error: "not found" });
+    const head = new Uint8Array(await blob.slice(0, 2).arrayBuffer());
+    if (head[0] !== 0x50 || head[1] !== 0x4b) return post({ type: "pack", id, error: "not a pack" });
+    const inner = await ExportArchive.open(blob);
+    try {
+      const stickers: PackSticker[] = [];
+      const names = inner.names
+        .filter((n) => /\.(webp|png|gif)$/i.test(n))
+        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+      // tray/cover icons are PNGs named after the provider; stickers are webp
+      const webp = names.filter((n) => /\.webp$/i.test(n));
+      for (const n of (webp.length ? webp : names).slice(0, 60)) {
+        const b = await inner.readBlob(n, mimeFromFileName(n));
+        if (b) stickers.push({ name: n, blob: b });
+      }
+      post({ type: "pack", id, stickers });
+    } finally {
+      await inner.close().catch(() => undefined);
+    }
+  } catch (e) {
+    post({ type: "pack", id, error: String(e) });
+  }
+}
+
 self.onmessage = (e: MessageEvent) => {
   const d = e.data;
   if (d.type === "load") {
@@ -117,5 +147,7 @@ self.onmessage = (e: MessageEvent) => {
     query(d.id, d.text, d.sender, d.scope);
   } else if (d.type === "media") {
     void media(d.id, d.name);
+  } else if (d.type === "pack") {
+    void pack(d.id, d.name);
   }
 };

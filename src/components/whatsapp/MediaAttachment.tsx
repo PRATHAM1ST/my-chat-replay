@@ -2,7 +2,8 @@ import { memo, useCallback, useRef, useState } from "react";
 import { Download, FileText, ImageOff, Mic, Pause, Play, Video } from "lucide-react";
 import type { WaClient } from "@/lib/whatsapp/client";
 import { mediaBox } from "@/lib/whatsapp/layout";
-import type { Msg } from "@/lib/whatsapp/types";
+import { isStickerPack, isVCard, type Msg } from "@/lib/whatsapp/types";
+import { ContactCard, StickerPack } from "./SpecialAttachments";
 import { useMediaUrl } from "./useMediaUrl";
 
 interface Props {
@@ -144,7 +145,14 @@ function VoiceNote({ url, isMe }: { url: string | null; isMe: boolean }) {
  * Extracts one attachment from the archive lazily — only while its bubble is
  * mounted by the virtualizer. URLs come from the client's LRU cache.
  */
-export const MediaAttachment = memo(function MediaAttachment({ msg, client, isMe, onOpen }: Props) {
+export const MediaAttachment = memo(function MediaAttachment(props: Props) {
+  const file = props.msg.file;
+  if (file && isStickerPack(file)) return <StickerPack file={file} client={props.client} />;
+  if (file && isVCard(file)) return <ContactCard file={file} client={props.client} />;
+  return <Attachment {...props} />;
+});
+
+function Attachment({ msg, client, isMe, onOpen }: Props) {
   const file = msg.file;
   const { url, failed, retry } = useMediaUrl(file, client);
   const [ratio, setRatio] = useState(() => client.ratio(file));
@@ -257,10 +265,11 @@ export const MediaAttachment = memo(function MediaAttachment({ msg, client, isMe
           {label}
         </span>
         <span className="mt-0.5 block text-[11px] uppercase text-wa-meta">
-          {label.split(".").pop()?.slice(0, 5) ?? "file"} document
+          {/\.([a-z0-9]{1,5})$/i.exec(label)?.[1] ?? "File"}{" "}
+          document
         </span>
       </span>
       <Download className="size-4 shrink-0 text-wa-meta" />
     </a>
   );
-});
+}
