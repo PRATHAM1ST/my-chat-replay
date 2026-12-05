@@ -18,8 +18,9 @@ function clean(s: string) {
 }
 
 function nameLike(candidate: string): boolean {
-  if (candidate.length > 40 || QUOTES.test(candidate)) return false;
-  return candidate.split(/\s+/).length <= 5;
+  // Saved contact names run long: "Rahul Bhai Gym owner (The Big Biceps)".
+  if (candidate.length > 60 || QUOTES.test(candidate)) return false;
+  return candidate.split(/\s+/).length <= 8;
 }
 
 function tidyLines(lines: string[]) {
@@ -219,9 +220,12 @@ export class IncrementalChatParser {
     this.curTs = timestamp(parts, this.dayFirst ?? true);
 
     const rest = match[8] ?? "";
-    const sm = /^([^:\n]{1,80}?):\s([\s\S]*)$/.exec(rest);
+    const sm = /^([^:\n]{1,80}?):(?:\s([\s\S]*))?$/.exec(rest);
     const candidate = sm ? (sm[1] ?? "").trim() : "";
-    if (sm && (this.senderIdx.has(candidate) || nameLike(candidate))) {
+    if (
+      sm &&
+      (this.senderIdx.has(candidate) || candidate === this.options.chatName?.trim() || nameLike(candidate))
+    ) {
       let idx = this.senderIdx.get(candidate);
       if (idx === undefined) {
         idx = this.senders.length;

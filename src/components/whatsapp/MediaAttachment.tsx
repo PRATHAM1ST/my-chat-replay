@@ -154,7 +154,11 @@ export const MediaAttachment = memo(function MediaAttachment(props: Props) {
 
 function Attachment({ msg, client, isMe, onOpen }: Props) {
   const file = msg.file;
-  const { url, failed, retry } = useMediaUrl(file, client);
+  // Documents are fetched when tapped; huge videos show a poster until tapped.
+  const onDemand = msg.kind === "document";
+  const { url, failed, retry, heavy, load } = useMediaUrl(file, client, !onDemand, {
+    holdHeavy: true,
+  });
   const [ratio, setRatio] = useState(() => client.ratio(file));
   const label = (file?.split("/").pop() ?? msg.label ?? msg.text) || "Attachment";
 
@@ -190,6 +194,30 @@ function Attachment({ msg, client, isMe, onOpen }: Props) {
         ) : (
           <span className="wa-media-skeleton block size-full rounded-[9px]" />
         )}
+      </button>
+    );
+  }
+
+  if (msg.kind === "video" && heavy) {
+    const { w, h } = mediaBox(ratio);
+    const mb = ((client.sizeOf(file) ?? 0) / 1048576).toFixed(0);
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          load();
+          void client.media(file).then((r) => onOpen(msg, r.url), () => undefined);
+        }}
+        aria-label="Play video"
+        style={{ width: w, aspectRatio: `${w} / ${h}` }}
+        className="relative flex max-w-full items-center justify-center overflow-hidden rounded-[9px] bg-neutral-800"
+      >
+        <span className="flex size-12 items-center justify-center rounded-full bg-black/45">
+          <Play className="size-6 translate-x-[2px] fill-white text-white" />
+        </span>
+        <span className="absolute left-2 top-2 flex items-center gap-1 rounded-full bg-black/55 px-2 py-[3px] text-[11px] font-medium text-white">
+          <Video className="size-3" /> {mb} MB
+        </span>
       </button>
     );
   }
@@ -255,6 +283,16 @@ function Attachment({ msg, client, isMe, onOpen }: Props) {
     <a
       href={url ?? undefined}
       download={label}
+      onClick={(e) => {
+        if (url) return;
+        e.preventDefault();
+        void client.media(file).then((r) => {
+          const a = document.createElement("a");
+          a.href = r.url;
+          a.download = label;
+          a.click();
+        }, () => undefined);
+      }}
       className="flex w-[280px] max-w-full items-center gap-3 rounded-[6px] bg-black/[0.045] px-3 py-2.5 transition-colors hover:bg-black/[0.07] dark:bg-white/[0.06] dark:hover:bg-white/[0.1]"
     >
       <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-white/70 text-wa-meta dark:bg-black/25">

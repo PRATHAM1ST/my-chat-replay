@@ -17,10 +17,12 @@ export type TextChunk = (text: string) => void;
 /** Random-access, ZIP64-compatible view of a WhatsApp export. */
 export class ExportArchive {
   private reader: ZipReader<Blob>;
+  private file: Blob;
   private entries: Map<string, FileEntry>;
   readonly names: string[];
 
-  private constructor(reader: ZipReader<Blob>, entries: Map<string, FileEntry>) {
+  private constructor(file: Blob, reader: ZipReader<Blob>, entries: Map<string, FileEntry>) {
+    this.file = file;
     this.reader = reader;
     this.entries = entries;
     this.names = [...entries.keys()];
@@ -40,7 +42,7 @@ export class ExportArchive {
         }
         if (!entries.has(entry.filename)) entries.set(entry.filename, entry);
       }
-      return new ExportArchive(reader, entries);
+      return new ExportArchive(file, reader, entries);
     } catch (error) {
       await reader.close().catch(() => undefined);
       throw error;
@@ -99,7 +101,39 @@ export class ExportArchive {
   async readBlob(name: string, mime: string): Promise<Blob | null> {
     const entry = this.entries.get(name);
     if (!entry) return null;
+    try {
+      const fast = await this.rawBlob(entry, mime);
+      if (fast) return fast;
+    } catch {
+      // fall through to the general zip.js path
+    }
     return entry.getData(new BlobWriter(mime));
+  }
+
+  /**
+   * Direct extraction: the central directory already tells us where every
+   * attachment's bytes start, so a stored entry is a zero-copy slice of the
+   * original File and a deflated one is piped through the browser's native
+   * inflater. No JavaScript inflate loop, so many attachments decode in
+   * parallel and a huge video never blocks the stickers around it.
+   */
+  private async rawBlob(entry: FileEntry, mime: string): Promise<Blob | null> {
+    if (entry.encrypted) return null;
+    const method = entry.compressionMethod;
+    if (method !== 0 && method !== 8) return null;
+    const head = new DataView(await this.file.slice(entry.offset, entry.offset + 30).arrayBuffer());
+    if (head.byteLength < 30 || head.getUint32(0, true) !== 0x04034b50) return null;
+    const start = entry.offset + 30 + head.getUint16(26, true) + head.getUint16(28, true);
+    const end = start + entry.compressedSize;
+    if (end > this.file.size) return null;
+    const data = this.file.slice(start, end, mime);
+    if (method === 0) return data;
+    if (typeof DecompressionStream === "undefined") return null;
+    const inflated = await new Response(
+      data.stream().pipeThrough(new DecompressionStream("deflate-raw")),
+    ).blob();
+    if (inflated.size !== entry.uncompressedSize) return null;
+    return inflated.type === mime ? inflated : new Blob([inflated], { type: mime });
   }
 
   async close(): Promise<void> {

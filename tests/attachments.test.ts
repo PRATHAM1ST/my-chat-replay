@@ -26,3 +26,13 @@ test("contact cards read the name and every number", () => {
   assert.equal(card.name, "Mihir");
   assert.deepEqual(card.phones, ["+91 98000 00000", "+91 90000 00001"]);
 });
+
+test("long saved contact names with brackets are senders, not system notes", () => {
+  const chat = parseChat(
+    "07/07/2026, 08:54 - Rahul Bhai Gym owner (The Big Biceps): ok\n07/07/2026, 08:55 - Rahul Bhai Gym owner (The Big Biceps):\n07/07/2026, 08:56 - Pratham: hi\n",
+    {},
+  );
+  assert.deepEqual(chat.senders, ["Rahul Bhai Gym owner (The Big Biceps)", "Pratham"]);
+  assert.equal(chat.messages[0]?.kind, "text");
+  assert.equal(chat.messages[1]?.s, 0);
+});

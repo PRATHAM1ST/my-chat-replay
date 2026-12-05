@@ -23,6 +23,7 @@ interface Held extends MediaResult {
 /** How much released media to keep around for a quick scroll back. */
 const IDLE_BUDGET = 32 * 1024 * 1024;
 const PREFETCH_LIMIT = 24;
+const HEAVY_VIDEO = 12 * 1024 * 1024;
 
 /** Talks to the parsing worker. All heavy work happens off the main thread. */
 export class WaClient {
@@ -66,6 +67,21 @@ export class WaClient {
    */
   private ratios = new Map<string, { w: number; h: number }>();
 
+  private sizes: Record<string, number> = {};
+
+  /** Uncompressed byte size of an attachment, when the archive lists it. */
+  sizeOf(name: string | undefined): number | undefined {
+    return name ? this.sizes[name] : undefined;
+  }
+
+  /**
+   * Videos this big are only extracted when tapped: inflating 60 MB to draw a
+   * thumbnail held every other picture back for tens of seconds.
+   */
+  isHeavy(name: string | undefined): boolean {
+    return !!name && /\.(mp4|mov|3gp|mkv|webm|avi)$/i.test(name) && (this.sizeOf(name) ?? 0) > HEAVY_VIDEO;
+  }
+
   /** False when the source was a bare .txt — attachments can never resolve. */
   archivePresent = true;
 
@@ -89,6 +105,7 @@ export class WaClient {
         if (known)
           for (const [name, r] of Object.entries(known)) this.rememberRatio(name, r.w, r.h);
         this.archivePresent = d.hasArchive !== false;
+        this.sizes = (d.sizes as Record<string, number> | undefined) ?? {};
         const parsed = hydrateChat(d.chat as PackedChat);
         if (typeof d.sourceKey === "string") parsed.sourceKey = d.sourceKey;
         this.loadResolve?.(parsed);

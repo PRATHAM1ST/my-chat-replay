@@ -60,7 +60,7 @@ function MediaThumb({
   // The same claim-and-give-up rule the bubbles follow: a tile whose bytes will
   // never decode has to stop asking, or it re-extracts the file forever and
   // takes the worker — and every other picture waiting on it — down with it.
-  const { url, failed, retry } = useMediaUrl(msg.file, client, inView);
+  const { url, failed, retry, heavy } = useMediaUrl(msg.file, client, inView, { holdHeavy: true });
 
   return (
     <button
@@ -105,6 +105,10 @@ function MediaThumb({
             className="wa-fade-in size-full object-cover"
           />
         )
+      ) : heavy ? (
+        <span className="absolute inset-0 flex items-center justify-center bg-neutral-800">
+          <Play className="size-6 fill-white/90 text-white/90" />
+        </span>
       ) : (
         <span className="wa-media-skeleton absolute inset-0 block" />
       )}

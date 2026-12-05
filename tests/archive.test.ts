@@ -169,3 +169,21 @@ function makeSparseZip64(mediaSize: number): Blob {
     { start: zip64EndOffset, bytes: trailer },
   ]) as unknown as Blob;
 }
+
+test("direct extraction returns identical bytes for deflated and stored attachments", async () => {
+  const bytes = new Uint8Array(200_000).map((_, i) => (i * 31) % 7);
+  const writer = new ZipWriter(new BlobWriter("application/zip"));
+  await writer.add("_chat.txt", new TextReader(CHAT));
+  await writer.add("STK-0001.webp", new Uint8ArrayReader(bytes), { level: 9 });
+  await writer.add("VID-0001.mp4", new Uint8ArrayReader(bytes), { level: 0 });
+  const archive = await ExportArchive.open(await writer.close());
+  try {
+    for (const name of ["STK-0001.webp", "VID-0001.mp4"]) {
+      const blob = await archive.readBlob(name, "image/webp");
+      assert.equal(blob?.type, "image/webp");
+      assert.deepEqual(new Uint8Array(await blob!.arrayBuffer()), bytes);
+    }
+  } finally {
+    await archive.close();
+  }
+});

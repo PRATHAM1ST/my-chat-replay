@@ -32,7 +32,15 @@ const TRIES = 2;
  * This lives on its own because it was written twice — once per surface — and
  * only one of the copies had the ceiling.
  */
-export function useMediaUrl(file: string | undefined, client: WaClient, enabled = true) {
+export function useMediaUrl(
+  file: string | undefined,
+  client: WaClient,
+  wanted = true,
+  options: { holdHeavy?: boolean } = {},
+) {
+  const [forced, setForced] = useState(false);
+  const heavy = !!options.holdHeavy && client.isHeavy(file) && !client.ready(file);
+  const enabled = wanted && (!heavy || forced);
   const [url, setUrl] = useState<string | null>(() =>
     enabled ? (client.ready(file)?.url ?? null) : null,
   );
@@ -83,5 +91,6 @@ export function useMediaUrl(file: string | undefined, client: WaClient, enabled 
     setAttempt((n) => n + 1);
   }, [client, file, attempt]);
 
-  return { url, failed, retry };
+  const load = useCallback(() => setForced(true), []);
+  return { url, failed, retry, heavy: heavy && !forced, load };
 }

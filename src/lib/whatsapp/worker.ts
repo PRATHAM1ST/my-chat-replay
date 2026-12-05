@@ -14,6 +14,14 @@ function post(msg: unknown, transfer?: Transferable[]) {
   (self as unknown as DedicatedWorkerGlobalScope).postMessage(msg, transfer ?? []);
 }
 
+/** Uncompressed size of every attachment, so the UI can hold back huge videos. */
+function attachmentSizes(): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!archive) return out;
+  for (const n of archive.names) if (!/\.txt$/i.test(n)) out[n] = archive.sizeOf(n);
+  return out;
+}
+
 function chatNameFromTxt(name: string) {
   const base = (name.split("/").pop() ?? name).replace(/\.txt$/i, "");
   const m = /WhatsApp Chat (?:with|-)\s*(.+)/i.exec(base);
@@ -57,7 +65,7 @@ async function load(file: File) {
     chat = cached;
     search = new ChatSearch(cached);
     post({ type: "progress", phase: "Index restored", pct: 0.96 });
-    post({ type: "loaded", chat: cached, sourceKey, ratios: {}, hasArchive: !!archive });
+    post({ type: "loaded", chat: cached, sourceKey, ratios: {}, sizes: attachmentSizes(), hasArchive: !!archive });
     return;
   }
 
@@ -78,7 +86,7 @@ async function load(file: File) {
   search = new ChatSearch(chat);
   post({ type: "progress", phase: "Index ready", pct: 0.96 });
   const packed = chat;
-  post({ type: "loaded", chat: packed, sourceKey, ratios: {}, hasArchive: !!archive });
+  post({ type: "loaded", chat: packed, sourceKey, ratios: {}, sizes: attachmentSizes(), hasArchive: !!archive });
   // Persist after the reader is already usable. Only the compact transcript
   // and typed indexes are stored, never another copy of a huge archive.
   void putCachedChat(sourceKey, packed);
@@ -102,7 +110,7 @@ interface Job {
   size: number;
 }
 const LARGE = 8 * 1024 * 1024;
-const SLOTS = 3;
+const SLOTS = 6;
 let waiting: Job[] = [];
 let running = 0;
 let runningLarge = 0;

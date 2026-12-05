@@ -91,7 +91,7 @@ export async function fingerprintFile(file: Blob): Promise<string> {
 }
 
 /** Bump when parsing rules change so saved indexes are rebuilt once. */
-const PARSER_REVISION = 2;
+const PARSER_REVISION = 3;
 
 export async function getCachedChat(id: string): Promise<PackedChat | null> {
   if (typeof indexedDB === "undefined") return null;
