@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { ChevronLeft, ChevronRight, Download, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, Play, X } from "lucide-react";
 import type { WaClient } from "@/lib/whatsapp/client";
 import type { MessageStore, Msg } from "@/lib/whatsapp/types";
 import { formatDay, formatTime } from "@/lib/whatsapp/format";
@@ -226,7 +226,8 @@ function Strip({
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
     const file = msg.file;
-    if (!file || !client) return;
+    // a filmstrip tile never inflates a huge video just to draw 48 px
+    if (!file || !client || client.isHeavy(file)) return;
     let alive = true;
     client.retain(file);
     client
@@ -255,6 +256,10 @@ function Strip({
         ) : (
           <img src={url} alt="" className="size-full object-cover" />
         )
+      ) : msg.kind === "video" ? (
+        <span className="flex size-full items-center justify-center bg-white/10">
+          <Play className="size-4 fill-white text-white" />
+        </span>
       ) : (
         <span className="block size-full bg-white/10" />
       )}
